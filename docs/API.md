@@ -1,0 +1,229 @@
+# API 参考 — HACTCM-AI-Bridge
+
+> 把私有 SSE 对话接口封装成 OpenAI 兼容的 `/v1/chat/completions`。
+> 协议兼容 ≠ 能力解锁，详见末尾兼容性矩阵。
+
+---
+
+## 端点清单
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` | 健康检查，返回 `{"ok": true, "configured": <bool>}` |
+| GET | `/v1/models` | 静态返回模型列表，`configured` 为 false 时仍可访问 |
+| POST | `/v1/chat/completions` | 核心端点，支持流式与非流式 |
+
+`configured` 为 `false` 表示环境变量未全部填入，`/v1/chat/completions` 将返回 503。
+
+---
+
+## 环境变量
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `UPSTREAM_BASE` | 是 | 平台入口，如 `https://<your-school-domain>` |
+| `APP_ID` | 是 | 智能体/应用 id |
+| `SESSION_ID` | 是 | 会话 id（UUID 格式） |
+| `COOKIE` | 是 | 登录态 cookie，由 AI 工作台在已登录页面的网络请求头中读取，格式 `route=<...>; YXSESSIONID=<...>` |
+| `MODEL_ID` | 否 | 对外 `/v1/models` 展示名，默认 `qwen3.8-max`；实际模型以流式收尾帧 `usage.model_name` 为准 |
+
+---
+
+## POST /v1/chat/completions
+
+### 请求体字段
+
+| 字段 | 类型 | 行为 |
+|---|---|---|
+| `model` | string | 接收但忽略；响应中回显实际模型名 |
+| `messages` | array | 取最后一条 `user` 的 `content` 发往上游；`system` 消息尽力拼为前缀 |
+| `stream` | bool | `true` 流式返回，`false` 本地攒包返回完整对象，默认 `false` |
+| `temperature` | number | 接收但忽略（上游无对应字段） |
+| `max_tokens` | number | 接收但忽略 |
+| `top_p` | number | 接收但忽略 |
+| `tools` | array | 接收但忽略（上游未开放 function calling） |
+| `logprobs` | bool | 不支持，忽略 |
+| `n` | number | 不支持，忽略（固定返回 1 条） |
+| `stop` | string/array | 不支持，忽略 |
+| `response_format` | object | 不支持，忽略 |
+
+> 上游私有接口只收单条平铺 `content`，无 `model`/`temperature`/`stream` 等字段。模型与流式策略由服务端按 `app_id` 决定。详见 [ANALYSIS.md](ANALYSIS.md) §3。
+
+### messages 处理逻辑
+
+- 遍历 `messages[:-1]`，将 `role: "system"` 的 `content` 拼成前缀
+- 取 `messages[-1].content` 作为主文本
+- 前缀与主文本以 `\n\n` 连接后发给上游
+- **system message 不保证覆盖上游人设**：服务端系统提示词优先级更高
+
+### 多轮历史
+
+标准 OpenAI 协议靠 `messages` 数组传历史，上游靠 `SESSION_ID` 对应的服务端会话维护历史。本封装只取最后一条 `content`，因此**传完整 messages 数组不会带来等价的上下文**，历史由上游会话决定。
+
+---
+
+### 流式响应（stream: true）
+
+`Content-Type: text/event-stream`，每行格式 `data: {json}\n\n`。
+
+**正文 chunk**（每个上游 `content` 帧产生一个）：
+
+```json
+{
+  "id": "chatcmpl-<24hex>",
+  "object": "chat.completion.chunk",
+  "created": 1700000000,
+  "model": "qwen3.8-max",
+  "choices": [{
+    "index": 0,
+    "delta": {"content": "同学"},
+    "finish_reason": null
+  }]
+}
+```
+
+**收尾 chunk**（上游 `done` 帧触发）：
+
+```json
+{
+  "id": "chatcmpl-<24hex>",
+  "object": "chat.completion.chunk",
+  "created": 1700000000,
+  "model": "qwen3.8-max",
+  "choices": [{
+    "index": 0,
+    "delta": {},
+    "finish_reason": "stop"
+  }],
+  "usage": {
+    "prompt_tokens": 7933,
+    "completion_tokens": 280,
+    "total_tokens": 8213
+  }
+}
+```
+
+随后发出 `data: [DONE]\n\n` 结束流。
+
+若上游异常断流（未发 `done` 帧连接就关闭），本封装也会补发收尾 chunk 与 `[DONE]`，避免调用方挂起。
+
+`model` 字段在收到 `usage.model_name` 后动态覆盖；`usage` 字段名与 OpenAI 一致，直接透传（`model_name` 字段除外）。
+
+上游私有 SSE 帧格式（`id` 首帧 / `content` 正文帧 / `done` 收尾帧）详见 [ANALYSIS.md](ANALYSIS.md) §4。
+
+---
+
+### 非流式响应（stream: false）
+
+`Content-Type: application/json`，返回完整 `chat.completion` 对象：
+
+```json
+{
+  "id": "chatcmpl-<24hex>",
+  "object": "chat.completion",
+  "created": 1700000000,
+  "model": "qwen3.8-max",
+  "choices": [{
+    "index": 0,
+    "message": {"role": "assistant", "content": "完整回复文本"},
+    "finish_reason": "stop"
+  }],
+  "usage": {
+    "prompt_tokens": 7933,
+    "completion_tokens": 280,
+    "total_tokens": 8213
+  }
+}
+```
+
+非流式模式下本封装在本地攒包所有 `content` 帧，收到 `done` 后一次性返回。`usage` 可能为 `null`（上游未发收尾帧时）。
+
+---
+
+## 错误响应
+
+所有错误均返回 OpenAI 兼容的 `error` 对象结构：
+
+```json
+{"error": {"message": "...", "type": "..."}}
+```
+
+| 状态码 | type | 触发条件 |
+|---|---|---|
+| 400 | `invalid_request_error` | 请求体不是合法 JSON，或 `messages` 为空 |
+| 500 | `server_error` | 未捕获的内部异常（不回显细节，避免凭据泄漏） |
+| 502 | `upstream_error` | 上游连接失败，或上游返回非 200 状态码 |
+| 503 | `configuration_error` | 环境变量未全部配置（`_configured()` 返回 false） |
+
+---
+
+## 调用示例
+
+### curl
+
+```bash
+# 流式
+curl -s http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.8-max","messages":[{"role":"user","content":"你好"}],"stream":true}'
+
+# 非流式
+curl -s http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.8-max","messages":[{"role":"user","content":"你好"}]}'
+```
+
+### OpenAI SDK (Python)
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="not-used")
+for chunk in client.chat.completions.create(
+    model="qwen3.8-max",
+    messages=[{"role": "user", "content": "你好"}],
+    stream=True,
+):
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+```
+
+`api_key` 随便填一个非空值即可（本地服务不校验，上游用的是 cookie）。
+
+### 接入 Agent Harness
+
+多数 harness 认以下环境变量：
+
+```bash
+export OPENAI_BASE_URL=http://127.0.0.1:8000/v1
+export OPENAI_API_KEY=not-used
+export OPENAI_MODEL=qwen3.8-max
+```
+
+⚠️ 很多 harness 会先探测 `/v1/models`、发 system message、或默认启用 tool calling。本实现只覆盖最基础的文本对话链路。
+
+---
+
+## 兼容性矩阵
+
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| `chat.completions` 流式 | ✅ | 上游 SSE → 标准 chunk + `[DONE]` |
+| `chat.completions` 非流式 | ✅ | 本地攒包成完整对象 |
+| `/v1/models` | ✅ | 静态返回 |
+| `usage` token 统计 | ✅ | 上游原样透传 |
+| `temperature`/`max_tokens`/`top_p` | ⚠️ | 接收但忽略 |
+| `system` message | ⚠️ | 尽力拼进 content 前缀，不保证覆盖上游人设 |
+| `tools`/function calling | ❌ | 上游未开放，收到即忽略 |
+| 视觉/文件输入 | ❌ | 不支持 |
+| `logprobs` | ❌ | 不支持 |
+| `n>1` | ❌ | 固定返回 1 条 |
+| `stop` | ❌ | 不支持 |
+| 多轮上下文 | ⚠️ | 由 `SESSION_ID` 对应的服务端会话维护，不由 `messages` 数组维护 |
+
+**协议兼容 ≠ 能力解锁**：系统提示词、知识库、角色口吻、拒答策略全部保留。通过此 API 调用时回答仍带角色口吻与校园政策口径，不能当通用基座模型用。
+
+---
+
+## 相关文档
+
+- [ANALYSIS.md](ANALYSIS.md) — 接口逆向分析记录：接口族清单、SSE 帧格式、字段映射表、证据分级
+- [README.md](../README.md) — 项目说明与快速开始
