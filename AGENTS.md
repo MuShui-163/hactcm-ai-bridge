@@ -6,6 +6,8 @@
 
 把本校 AI 对话框的私有 SSE 接口在本地封装成 OpenAI 兼容的 `/v1/chat/completions`。实测模型为 qwen3.8-max（由 `usage.model_name` 实锤）。
 
+A 侧（AI辅导员 / 云犀OS）与 B 侧（AI办事助手 / WisAgent）并列，各自独立代码文件与端口：A 侧 `proxy.py` 绑 `127.0.0.1:8000`，B 侧 `proxy_b.py` 绑 `127.0.0.1:8001`。A、B 各自校验本人自定的本地密钥（`LOCAL_API_KEY` / `B_LOCAL_API_KEY`）。
+
 已实现端点：
 
 | 方法 | 路径 | 说明 |
@@ -23,11 +25,13 @@
 
 | 文件 | 说明 |
 |---|---|
-| `proxy.py` | 唯一代码文件，FastAPI 应用 |
+| `proxy.py` | A 侧 FastAPI 应用，端口 8000 |
+| `proxy_b.py` | B 侧 FastAPI 应用，端口 8001 |
 | `README.md` | 中文项目说明 |
 | `README.en.md` | 英文项目说明 |
 | `AGENTS.md` | 本文件 |
-| `docs/API.md` | 完整 API 参考 |
+| `docs/API.md` | A 侧 API 参考 |
+| `docs/API_B.md` | B 侧 API 参考 |
 | `docs/INSTANCE.md` | 实例 A：云犀托管实例实测配置 |
 | `docs/INSTANCE_B.md` | 实例 B：金智 wisedu 编排实例实测配置 |
 | `docs/ANALYSIS.md` | 接口逆向分析记录 |
@@ -49,11 +53,19 @@ set -a && source .env && set +a
 uvicorn proxy:app --host 127.0.0.1 --port 8000
 ```
 
+B 侧启动：
+
+```bash
+uvicorn proxy_b:app --host 127.0.0.1 --port 8001
+```
+
 ### 调用示例
+
+A 侧（端口 8000）：
 
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="not-used")
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="<your_local_api_key>")
 for chunk in client.chat.completions.create(
     model="qwen3.8-max",
     messages=[{"role": "user", "content": "你好"}],
@@ -62,12 +74,35 @@ for chunk in client.chat.completions.create(
     print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
-`api_key` 随便填一个非空值即可（本地服务不校验，上游用的是 cookie）。
+B 侧（端口 8001）：
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8001/v1", api_key="<your_local_api_key>")
+for chunk in client.chat.completions.create(
+    model="<your_local_model_name>",
+    messages=[{"role": "user", "content": "你好"}],
+    stream=True,
+):
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+```
+
+`api_key` 填本人 `.env` 里自己定的那把（A 侧 `LOCAL_API_KEY`，B 侧 `B_LOCAL_API_KEY`），客户端与服务端两边一致。
+
+A 侧 Agent Harness：
 
 ```bash
 export OPENAI_BASE_URL=http://127.0.0.1:8000/v1
-export OPENAI_API_KEY=not-used
+export OPENAI_API_KEY=<your_local_api_key>
 export OPENAI_MODEL=qwen3.8-max
+```
+
+B 侧 Agent Harness：
+
+```bash
+export OPENAI_BASE_URL=http://127.0.0.1:8001/v1
+export OPENAI_API_KEY=<your_local_api_key>
+export OPENAI_MODEL=<your_local_model_name>
 ```
 
 ## 环境变量约定
@@ -78,7 +113,15 @@ export OPENAI_MODEL=qwen3.8-max
 | `APP_ID` | 是 | 智能体/应用 id |
 | `SESSION_ID` | 是 | 会话 id |
 | `COOKIE` | 是 | 登录态 cookie |
-| `MODEL_ID` | 否 | 对外展示名，默认 `qwen3.8-max` |
+| `MODEL_ID` | 否 | A 侧对外展示名，默认 `qwen3.8-max` |
+| `LOCAL_API_KEY` | 是 | A 侧本人自定的本地密钥 |
+| `PORT` | 否 | A 侧端口，默认 `8000` |
+| `B_UPSTREAM_BASE` | 是 | B 侧平台入口地址 |
+| `B_APP_CODE` | 是 | B 侧应用编码 |
+| `B_TOKEN` | 是 | B 侧 Bearer token |
+| `B_MODEL_ID` | 否 | B 侧对外展示名，默认 `qwen3.8-max` |
+| `B_LOCAL_API_KEY` | 是 | B 侧本人自定的本地密钥 |
+| `B_PORT` | 否 | B 侧端口，默认 `8001` |
 
 `.env` 已被 `.gitignore` 排除。凭据只在本地 `.env` 使用，不回显到对话、不写入文档、不提交 git。详见 [docs/API.md](docs/API.md#环境变量)。
 
@@ -88,7 +131,7 @@ export OPENAI_MODEL=qwen3.8-max
 
 ## 改动约定
 
-改动范围仅限文档时，不要修改 `proxy.py`。`proxy.py` 是唯一代码文件，功能行为以它为准。
+改动范围仅限文档时，不要修改 `proxy.py` 与 `proxy_b.py`。这两个是代码文件，功能行为以它们为准。
 
 ## 可复现验证清单
 
@@ -100,10 +143,23 @@ export OPENAI_MODEL=qwen3.8-max
 | 2 | `curl http://127.0.0.1:8000/v1/models` | 模型列表 JSON | 列表含 `qwen3.8-max` |
 | 3 | `POST /v1/chat/completions`（`stream:true`） | SSE 流 | 收到逐块 `choices[0].delta.content` chunk、`finish_reason:"stop"` 收尾 chunk、`usage`、最后 `data: [DONE]` |
 | 4 | `POST /v1/chat/completions`（`stream:false`） | 完整 JSON | 返回 `chat.completion` 对象，含 `choices[0].message.content` 与 `usage` |
-| 5 | `POST /v1/chat/completions`（`messages:[]`） | 400 | `error.type` 为 `invalid_request_error` |
+| 5 | `POST /v1/chat/completions`（`messages:[]`） | 200 空 `chat.completion` | 状态为 200、`choices[0].message.content` 为空 |
 | 6 | 复核 [docs/INSTANCE.md](docs/INSTANCE.md) | — | `usage.model_name` 仍为 `qwen3.8-max`、SSE 三段式帧结构未变 |
 
 全部通过后简短回报结果；某条失败只说明是哪条与实际返回，不改动 `proxy.py`；整个自检只发一条探针消息，不高频调用。
+
+## B 侧可复现验证清单
+
+启动 B 侧服务后逐条执行，全部通过即确认封装正常工作。
+
+| # | 命令 | 期望返回 | 判过标准 |
+|---|---|---|---|
+| 1 | `curl http://127.0.0.1:8001/health` | `{"ok":true,"configured":true}` | `ok` 与 `configured` 均为 `true` |
+| 2 | `curl http://127.0.0.1:8001/v1/models` | 模型列表 JSON | 列表含 `B_MODEL_ID` |
+| 3 | `POST /v1/chat/completions`（`stream:true`） | SSE 流 | 收到逐块 `choices[0].delta.content` chunk、`finish_reason:"stop"` 收尾 chunk、`usage`、最后 `data: [DONE]` |
+| 4 | `POST /v1/chat/completions`（`stream:false`） | 完整 JSON | 返回 `chat.completion` 对象，含 `choices[0].message.content` 与 `usage` |
+| 5 | `POST /v1/chat/completions`（`messages:[]`） | 400 | `error.type` 为 `invalid_request_error` |
+| 6 | 复核 [docs/INSTANCE_B.md](docs/INSTANCE_B.md) | — | `message_end.metadata.usage` 帧结构未变、SSE event 名在 JSON 内 |
 
 ## Git 提交约定
 

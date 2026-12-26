@@ -26,6 +26,8 @@ APP_ID = os.environ.get("APP_ID", "")
 SESSION_ID = os.environ.get("SESSION_ID", "")
 COOKIE = os.environ.get("COOKIE", "")
 MODEL_ID = os.environ.get("MODEL_ID", "qwen3.8-max")
+LOCAL_API_KEY = os.environ.get("LOCAL_API_KEY", "")
+PORT = int(os.environ.get("PORT", "8000"))
 
 CHAT_PATH = "/api/pc/chat/message/chat"
 
@@ -33,7 +35,7 @@ app = FastAPI(title="yunxi-qwen-bridge", version="0.1.0")
 
 
 def _configured() -> bool:
-    return all((UPSTREAM_BASE, APP_ID, SESSION_ID, COOKIE))
+    return all((UPSTREAM_BASE, APP_ID, SESSION_ID, COOKIE, LOCAL_API_KEY))
 
 
 def _sse(obj: dict[str, Any]) -> str:
@@ -125,6 +127,13 @@ async def chat_completions(req: Request):
             {"error": {"message": "bridge not configured: check .env",
                        "type": "configuration_error"}},
             status_code=503,
+        )
+    auth = req.headers.get("authorization", "")
+    if not auth.startswith("Bearer ") or auth[7:] != LOCAL_API_KEY:
+        return JSONResponse(
+            {"error": {"message": "invalid or missing API key",
+                       "type": "authentication_error"}},
+            status_code=401,
         )
     try:
         body = await req.json()

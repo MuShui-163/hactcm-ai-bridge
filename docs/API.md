@@ -26,6 +26,8 @@
 | `SESSION_ID` | 是 | 会话 id（UUID 格式） |
 | `COOKIE` | 是 | 登录态 cookie，由 AI 工作台在已登录页面的网络请求头中读取，格式 `route=<...>; YXSESSIONID=<...>` |
 | `MODEL_ID` | 否 | 对外 `/v1/models` 展示名，默认 `qwen3.8-max`；实际模型以流式收尾帧 `usage.model_name` 为准 |
+| `LOCAL_API_KEY` | 是 | 本人自定的本地密钥，校验 `Authorization: Bearer <LOCAL_API_KEY>` |
+| `PORT` | 否 | A 侧端口，默认 `8000` |
 
 ---
 
@@ -150,7 +152,8 @@
 
 | 状态码 | type | 触发条件 |
 |---|---|---|
-| 400 | `invalid_request_error` | 请求体不是合法 JSON，或 `messages` 为空 |
+| 400 | `invalid_request_error` | 请求体不是合法 JSON |
+| 401 | `authentication_error` | `Authorization` 头缺失或不匹配 `LOCAL_API_KEY` |
 | 500 | `server_error` | 未捕获的内部异常（不回显细节，避免凭据泄漏） |
 | 502 | `upstream_error` | 上游连接失败，或上游返回非 200 状态码 |
 | 503 | `configuration_error` | 环境变量未全部配置（`_configured()` 返回 false） |
@@ -165,11 +168,13 @@
 # 流式
 curl -s http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <your_local_api_key>' \
   -d '{"model":"qwen3.8-max","messages":[{"role":"user","content":"你好"}],"stream":true}'
 
 # 非流式
 curl -s http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <your_local_api_key>' \
   -d '{"model":"qwen3.8-max","messages":[{"role":"user","content":"你好"}]}'
 ```
 
@@ -177,7 +182,7 @@ curl -s http://127.0.0.1:8000/v1/chat/completions \
 
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="not-used")
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="<your_local_api_key>")
 for chunk in client.chat.completions.create(
     model="qwen3.8-max",
     messages=[{"role": "user", "content": "你好"}],
@@ -186,7 +191,7 @@ for chunk in client.chat.completions.create(
     print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
-`api_key` 随便填一个非空值即可（本地服务不校验，上游用的是 cookie）。
+`api_key` 填本人 `.env` 里 `LOCAL_API_KEY` 的值，客户端与服务端两边一致。
 
 ### 接入 Agent Harness
 
@@ -194,7 +199,7 @@ for chunk in client.chat.completions.create(
 
 ```bash
 export OPENAI_BASE_URL=http://127.0.0.1:8000/v1
-export OPENAI_API_KEY=not-used
+export OPENAI_API_KEY=<your_local_api_key>
 export OPENAI_MODEL=qwen3.8-max
 ```
 

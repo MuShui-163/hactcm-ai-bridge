@@ -19,7 +19,7 @@
 2. **确认会话可用**：观测同源响应中的会话字段（`chat-info: {"app_id":"<占位符>","session_id":"<占位符>"}`、cookie 中 `route=<占位符>; YXSESSIONID=<占位符>`）
 3. **读取接入信息**：POST `/api/pc/develop/app/apiAccess/get`，body 为 `{}` 或 `{"app_id":"<占位符>"}`；响应字段含接入地址、协议形态、签名密钥与参数结构（密钥一律 `<占位符>`，不进文档、不进提交）
 4. **记录下发的接入信息**：接入地址、协议形态、签名密钥、参数结构；密钥只由本人持有，不落盘到文档或 git
-5. **填入本地 `.env.example` 对应项**：`UPSTREAM_BASE`、`APP_ID`、`SESSION_ID`、`COOKIE`、`MODEL_ID`（只说填哪些项，不改 `.env.example` 文件本身），由使用者本人完成
+5. **填入本地 `.env.example` 对应项**：`UPSTREAM_BASE`、`APP_ID`、`SESSION_ID`、`COOKIE`、`LOCAL_API_KEY`、`MODEL_ID`（只说填哪些项，不改 `.env.example` 文件本身），由使用者本人完成
 6. **连通验证**：复用 [API.md](API.md) 兼容性矩阵与 `proxy.py` 的本地调用方式，`curl /health` 确认 `{"ok":true,"configured":true}`，再发一条流式请求确认收到 chunk 与 `[DONE]`
 
 ### B — AI办事助手（WisAgent / Next.js + Turbopack 前端 + 自有 `/api` 网关）
@@ -28,7 +28,7 @@
 2. **确认会话可用**：观测同源响应中的会话字段（JWT `sub` 为固定服务标识、cookie 中 `<占位符>`）；本人会话态观测：`localStorage` 仅 `token`（三段式 JWT，`{len:463,dot:3}`）与 `remember_username`，`console_token`/`conversationIdInfo`/`console_login_source` 均为 `null`；cookie 三键 `Hm_lvt_<占位符>`（统计类）/`locale`（↔ `LOCALE_COOKIE_NAME` / `default_language:"zh-Hans"`）/`APIVERSE_CAS_LOGOUT_URI`（↔ `cas_callback` / `logout_uri`）均为非凭证
 3. **读取接入信息**：B 的对应管理接口路径未验证；已观测到的 B 侧字段：`/api/meta`（含 `tool_icons` 映射 10 条）、`/api/chat-messages`（请求体 6 字段：`response_mode`/`conversation_id`/`files`/`query`/`inputs`/`parent_message_id`）、`/api/chat-messages/<占位符>/stop`（中止对话）、`/api/conversations/<id>/name`、`/api/parameters`（7 组参数总表：人设文本 `opening_statement`/`card_config.auxiliary_welcome_message`、`agent_mode`（`prompt:null`、`enable_subagent:false`、`memory_config`、`strategy:"plan_act"`、`max_iteration:20`、`show_thought:true`、`long_term_policy_prompt:""`）、`tools` 15 项（10 内置 + 5 RPA）、`skill_tools` 9 项、`user_input_form:[]`/`file_upload_config`、`server`/`card_config`/`auth_config`/`agent_auth_config`/`skill_auth_config`、`system_parameters`）、`/api/site`（`enable_site:true`、`site.title:"AI办事助手"`、`prompt_public:false`、`show_workflow_steps:true`、`default_language:"zh-Hans"`、`plan:"basic"`）、`/api/active-count`（`{"data":{"task_count":0},"code":0,"message":"success"}`）、`/console/api/...` 工作空间管理面（`logout_uri` 与 `tool_icons` 同域）、`/console/api/workspaces/current`、前端路由构造 `m(a,i,p)`/`r`/`v`（`installed-apps/<占位符>/` 前缀、`completion-messages`、`chat-messages/<占位符>/stop`）、`console_token`（localStorage）→ `Authorization: Bearer`、`PUBLIC_API_PREFIX`/`API_PREFIX` 双前缀、`getPublicToken`/`setPublicToken`/`getPublicTokens`/`fetchAccessToken`→`access_token`/`getAccessToken`/`refreshAccessTokenOrRelogin`/`web_sso_auth_required`、`/passport`（`X-App-Code:<占位符>`、`Authorization: Bearer <占位符>`（可选）、`credentials:"include"`、`AbortSignal.timeout(1e5)`、`Map` 缓存键 `${appCode}:${token}`）、`CONVERSATION_ID_INFO`/`UUID_NIL`/`console_login_source`、`auth_types:["cas","db"]`、`default_auth_type:"cas"`、`is_allow_create_workspace:true`、`enable_marketplace:true`、`appCode` 三来源（`t.appCode`/`extractTokenFromPath()`/JWT `app_code`）与七路由段前缀（`chat-plus`/`chatbot-bubble`/`chat`/`chatbot`/`completion`/`workflow`/`embed-preview`）、`getDeploymentId()`→`x-deployment-id`、`credentials:"same-origin"`、`/system/auth/config`（`data.defaultMethod`、`/signin` 跳转、`credentials:"include"`）、`/audio-to-text` 三分支（`t.token`→`/audio-to-text`、`t.appId`+`installed`→`/installed-apps/<占位符>/audio-to-text`、`t.appId`其余→`/apps/<占位符>/audio-to-text`）、`LOCALE_COOKIE_NAME:"locale"`、常量导出大表（`DEFAULT_COMPLETION_PROMPT_CONFIG`/`TONE_LIST`/ratio 边界等）、框架内部常量（`NEXT_CACHE_*` 等）、模块 `447301` 检索默认参数（`faq_model:{top_k:5,score_threshold:.7}`/`text_dataset_model:{top_k:10,score_threshold:.7}`）、i18n 语言包（WisAgent 品牌：`account.studio:"WisAgent 工作室"`、`apiBasedExtension.linkUrl`→`docs.WisAgent.ai`）；B 的 `apiBasedExtension` 是出站方向（WisAgent 应用调用外部 API），与 A 的 `exp-api-access` 入站方向（第三方调用应用）不对应；具体接入面接口待验证
 4. **记录下发的接入信息**：接入地址、协议形态、签名密钥、参数结构（如有）；密钥只由本人持有
-5. **填入本地配置**：B 侧 `.env.example` 对应项待验证
+5. **填入本地配置**：`B_UPSTREAM_BASE`、`B_APP_CODE`、`B_TOKEN`、`B_LOCAL_API_KEY`、`B_MODEL_ID`（只说填哪些项，不改 `.env.example` 文件本身），由使用者本人完成
 6. **连通验证**：待验证
 
 ### 动作与观测位（B 侧）
@@ -122,6 +122,7 @@ B 未观测到的环节标「未验证」。
 
 - 密钥、cookie、真实 id 不落盘
 - 凭证只由本人持有
+- 本地密钥只由本人持有，不回显、不提交
 - 文档只描述流程与字段名
 - `.env` 已被 `.gitignore` 排除
 - 服务只绑 `127.0.0.1`，不挂公网
