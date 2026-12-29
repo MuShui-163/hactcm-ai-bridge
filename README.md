@@ -66,7 +66,7 @@ A → docs/SELF_SERVE_ACCESS.md §2.2 A → docs/INSTANCE.md 抓取入口 → do
 B → docs/SELF_SERVE_ACCESS.md §2.2 B 动作与观测位 → docs/INSTANCE_B.md 抓取入口 → docs/DEVELOP_ACCESS.md §1.5 B / §1.6 B → docs/API_B.md 调用示例
 占位符来源类型：地址栏域名、路由段、同域请求头字段名（A：chat-info 与 cookie 中 route= / YXSESSIONID=；B：localStorage 键名 token、JWT payload 字段、请求头 Authorization 与 X-App-Code）。
 观测位：DevTools → Network → Fetch/XHR 请求行 → Headers 标签（A：chat-info 与 cookie；B：Authorization 与 X-App-Code）→ Payload 标签（请求体字段）→ EventStream 标签（A：id / content / done 三段式帧，收尾帧 usage.model_name；B：tool_execution / agent_thought / message_end，收尾帧 metadata.usage）。
-.env 字段类型：A 侧 UPSTREAM_BASE（地址栏域名）、APP_ID（路由段 /<app_id>/）、SESSION_ID（路由段 /chat/<session_id>）、COOKIE（请求头 cookie 整行）、LOCAL_API_KEY（本人自定）、MODEL_ID（可选，默认 qwen3.8-max）；B 侧 B_UPSTREAM_BASE（地址栏域名）、B_APP_CODE（路由段 /chat-plus/<app_code>/）、B_TOKEN（localStorage token 键值）、B_LOCAL_API_KEY（本人自定）、B_MODEL_ID（可选，默认 qwen3.8-max）。
+.env 字段类型：A 侧 UPSTREAM_BASE（地址栏域名）、APP_ID（路由段 /<app_id>/）、SESSION_ID（路由段 /chat/<session_id>）、COOKIE（请求头 cookie 整行）、LOCAL_API_KEY（本人自定）、MODEL_ID（可选，默认 qwen3.8-max）、TOOL_BRIDGE_ENABLED（可选，默认关闭）；B 侧 B_UPSTREAM_BASE（地址栏域名）、B_APP_CODE（路由段 /chat-plus/<app_code>/）、B_TOKEN（localStorage token 键值）、B_LOCAL_API_KEY（本人自定）、B_MODEL_ID（可选，默认 qwen3.8-max）、B_TOOL_BRIDGE_ENABLED（可选，默认关闭）。
 验证位：A 侧流式收尾帧 usage.model_name 确认模型名、/health 确认 configured:true、端口 8000；B 侧 message_end 收尾帧 metadata.usage、/health 确认 configured:true、端口 8001；两侧 SSE 逐块收到 choices[0].delta.content、finish_reason:"stop"、最后 data: [DONE]。
 
 执行步骤：

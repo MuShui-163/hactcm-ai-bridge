@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from typing import Any
@@ -28,6 +29,7 @@ COOKIE = os.environ.get("COOKIE", "")
 MODEL_ID = os.environ.get("MODEL_ID", "qwen3.8-max")
 LOCAL_API_KEY = os.environ.get("LOCAL_API_KEY", "")
 PORT = int(os.environ.get("PORT", "8000"))
+TOOL_BRIDGE_ENABLED = os.environ.get("TOOL_BRIDGE_ENABLED", "").lower() in ("1", "true", "yes")
 
 CHAT_PATH = "/api/pc/chat/message/chat"
 
@@ -88,6 +90,69 @@ def _extract_text(messages: list[dict[str, Any]]) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
+_TOOL_CALL_RE = re.compile(r'<<(\{.*?\})>>', re.DOTALL)
+
+
+def _serialize_tools(tools: list[dict[str, Any]]) -> str:
+    if not tools:
+        return ""
+    lines = [
+        "You have access to the following tools.",
+        'To call a tool, output ONLY a single line in this exact format: <<{"name":"tool_name","arguments":{...}}>>',
+        "If you do not need to call a tool, respond normally.",
+        "",
+        "Available tools:",
+    ]
+    for t in tools:
+        if not isinstance(t, dict):
+            continue
+        func = t.get("function") or t
+        name = func.get("name", "")
+        desc = func.get("description", "")
+        params = func.get("parameters", {})
+        lines.append(f"- {name}: {desc}")
+        if params:
+            lines.append(f"  parameters: {json.dumps(params, ensure_ascii=False)}")
+    return "\n".join(lines)
+
+
+def _serialize_tool_results(messages: list[dict[str, Any]]) -> str:
+    parts = []
+    for m in messages:
+        if m.get("role") == "tool":
+            tool_call_id = m.get("tool_call_id", "")
+            content = m.get("content", "")
+            if not isinstance(content, str):
+                content = str(content)
+            parts.append(f"[Tool result for {tool_call_id}]: {content}")
+    return "\n".join(parts)
+
+
+def _extract_tool_call(text: str, tool_names: set[str]) -> dict[str, Any] | None:
+    matches = _TOOL_CALL_RE.findall(text)
+    for raw in reversed(matches):
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        name = obj.get("name", "")
+        if name in tool_names:
+            return obj
+    return None
+
+
+def _build_tool_calls(tc: dict[str, Any]) -> list[dict[str, Any]]:
+    call_id = f"call_{uuid.uuid4().hex[:24]}"
+    return [{
+        "id": call_id,
+        "type": "function",
+        "function": {
+            "name": tc.get("name", ""),
+            "arguments": json.dumps(tc.get("arguments", {}), ensure_ascii=False),
+        },
+    }]
+
+
 def _chunk(cid: str, model: str, delta: dict[str, Any],
            finish: str | None = None, usage: dict | None = None) -> dict:
     out: dict[str, Any] = {
@@ -144,8 +209,21 @@ async def chat_completions(req: Request):
         )
 
     text = _extract_text(body.get("messages") or [])
+    tools = body.get("tools") or []
     want_stream = bool(body.get("stream", False))
     cid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+
+    if TOOL_BRIDGE_ENABLED and tools:
+        segments = []
+        tool_desc = _serialize_tools(tools)
+        if tool_desc:
+            segments.append(tool_desc)
+        tool_results = _serialize_tool_results(body.get("messages") or [])
+        if tool_results:
+            segments.append(tool_results)
+        if text:
+            segments.append(text)
+        text = "\n\n".join(segments)
 
     client = httpx.AsyncClient(timeout=None)
     try:
@@ -194,6 +272,8 @@ async def chat_completions(req: Request):
         usage: dict | None = None
         upstream_id: str | None = None
         duration: int | None = None
+        tool_buf: list[str] = []
+        tool_active = TOOL_BRIDGE_ENABLED and bool(tools)
         try:
             async for f in frames():
                 if not upstream_id and f.get("id"):
@@ -206,14 +286,35 @@ async def chat_completions(req: Request):
                     model = u.get("model_name") or model
                 c = f.get("content")
                 if isinstance(c, str) and c:
-                    yield _sse(_chunk(cid, model, {"content": c}))
+                    if tool_active:
+                        tool_buf.append(c)
+                    else:
+                        yield _sse(_chunk(cid, model, {"content": c}))
                 if f.get("done"):
-                    # 先给带 finish_reason 的收尾 chunk，再给 [DONE]
-                    yield _sse(_chunk(cid, model, {}, "stop", usage))
+                    if tool_active:
+                        full = "".join(tool_buf)
+                        tool_names = {
+                            (t.get("function") or t).get("name", "")
+                            for t in tools if isinstance(t, dict)
+                        }
+                        tc = _extract_tool_call(full, tool_names)
+                        if tc:
+                            yield _sse(_chunk(cid, model, {
+                                "tool_calls": [{
+                                    "index": 0,
+                                    **_build_tool_calls(tc)[0],
+                                }]
+                            }))
+                            yield _sse(_chunk(cid, model, {}, "tool_calls", usage))
+                        else:
+                            for i in range(0, len(full), 80):
+                                yield _sse(_chunk(cid, model, {"content": full[i:i + 80]}))
+                            yield _sse(_chunk(cid, model, {}, "stop", usage))
+                    else:
+                        yield _sse(_chunk(cid, model, {}, "stop", usage))
                     yield "data: [DONE]\n\n"
                     break
             else:
-                # 上游异常断流：也要收尾，避免调用方一直挂着
                 yield _sse(_chunk(cid, model, {}, "stop", usage))
                 yield "data: [DONE]\n\n"
         finally:
@@ -246,6 +347,32 @@ async def chat_completions(req: Request):
     await upstream.aclose()
     await client.aclose()
     log.info("nonstream model=%s usage=%s", model, usage)
+
+    full_content = "".join(buf)
+    if TOOL_BRIDGE_ENABLED and tools:
+        tool_names = {
+            (t.get("function") or t).get("name", "")
+            for t in tools if isinstance(t, dict)
+        }
+        tc = _extract_tool_call(full_content, tool_names)
+        if tc:
+            return JSONResponse({
+                "id": cid,
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": _build_tool_calls(tc),
+                    },
+                    "finish_reason": "tool_calls",
+                }],
+                "usage": usage,
+            })
+
     return JSONResponse({
         "id": cid,
         "object": "chat.completion",
@@ -253,7 +380,7 @@ async def chat_completions(req: Request):
         "model": model,
         "choices": [{
             "index": 0,
-            "message": {"role": "assistant", "content": "".join(buf)},
+            "message": {"role": "assistant", "content": full_content},
             "finish_reason": "stop",
         }],
         "usage": usage,

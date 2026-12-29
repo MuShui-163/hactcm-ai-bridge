@@ -28,6 +28,7 @@
 | `MODEL_ID` | 否 | 对外 `/v1/models` 展示名，默认 `qwen3.8-max`；实际模型以流式收尾帧 `usage.model_name` 为准 |
 | `LOCAL_API_KEY` | 是 | 本人自定的本地密钥，校验 `Authorization: Bearer <LOCAL_API_KEY>` |
 | `PORT` | 否 | A 侧端口，默认 `8000` |
+| `TOOL_BRIDGE_ENABLED` | 否 | 工具指令翻译开关，默认关闭；开启后把 `tools` 拼入前缀并将固定格式文本翻成 `tool_calls` |
 
 ---
 
@@ -217,7 +218,7 @@ export OPENAI_MODEL=qwen3.8-max
 | `usage` token 统计 | ✅ | 上游原样透传 |
 | `temperature`/`max_tokens`/`top_p` | ⚠️ | 接收但忽略 |
 | `system` message | ⚠️ | 尽力拼进 content 前缀，不保证覆盖上游人设 |
-| `tools`/function calling | ❌ | 上游未开放，收到即忽略 |
+| `tools`/function calling | ⚠️ | 开关 `TOOL_BRIDGE_ENABLED` 开启后由本地把工具清单拼入前缀，并把模型回的固定格式文本翻成标准 `tool_calls` |
 | 视觉/文件输入 | ❌ | 不支持 |
 | `logprobs` | ❌ | 不支持 |
 | `n>1` | ❌ | 固定返回 1 条 |
@@ -225,6 +226,28 @@ export OPENAI_MODEL=qwen3.8-max
 | 多轮上下文 | ⚠️ | 由 `SESSION_ID` 对应的服务端会话维护，不由 `messages` 数组维护 |
 
 **协议兼容 ≠ 能力解锁**：系统提示词、知识库、角色口吻、拒答策略全部保留。通过此 API 调用时回答仍带角色口吻与校园政策口径，不能当通用基座模型用。
+
+---
+
+## 本地工具指令翻译
+
+开关：`TOOL_BRIDGE_ENABLED`（默认关闭）。关闭时 `tools` 字段被忽略，所有行为不变。
+
+开启后：
+
+1. `tools` 数组序列化为紧凑说明块（工具名、描述、参数结构），追加到 `content` 前缀之前
+2. `role:"tool"` 的消息序列化为工具执行结果文本，同样追加进前缀，使多轮回传不丢
+3. 约定回复格式：需调用工具时只输出一行 `<<{"name":"<tool_name>","arguments":{...}}>>`，否则按普通文本回答
+4. 收齐全文后提取最后一个合法 `tool_call` 块，校验 `name` 在本次 `tools` 清单内；非法或缺失时回落普通文本，不报错
+5. 合法时构造 `tool_calls[0]`：`id` 为本地生成的 `call_<随机标识>`、`type:"function"`、`function.name`、`function.arguments`（JSON 字符串）
+
+输出形态：
+
+- 非流式：`choices[0].message.tool_calls` + `finish_reason:"tool_calls"`，`content` 为空；`usage` 沿用现有透传
+- 流式：工具轮次收齐全文后一次性发带 `delta.tool_calls` 的 chunk，随后 `finish_reason:"tool_calls"` 收尾 chunk、`usage`、`data: [DONE]`；普通文本轮次仍逐块发送
+- `usage` 透传不变，A 侧 `usage.model_name` 仍为 `qwen3.8-max`
+
+格式遵循情况：待验证
 
 ---
 

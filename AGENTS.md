@@ -6,7 +6,7 @@
 
 把本校 AI 对话框的私有 SSE 接口在本地封装成 OpenAI 兼容的 `/v1/chat/completions`。实测模型为 qwen3.8-max（由 `usage.model_name` 实锤）。
 
-A 侧（AI辅导员 / 云犀OS）与 B 侧（AI办事助手 / WisAgent）并列，各自独立代码文件与端口：A 侧 `proxy.py` 绑 `127.0.0.1:8000`，B 侧 `proxy_b.py` 绑 `127.0.0.1:8001`。A、B 各自校验本人自定的本地密钥（`LOCAL_API_KEY` / `B_LOCAL_API_KEY`）。
+A 侧（AI辅导员 / 云犀OS）与 B 侧（AI办事助手 / WisAgent）并列，各自独立代码文件与端口：A 侧 `proxy.py` 绑 `127.0.0.1:8000`，B 侧 `proxy_b.py` 绑 `127.0.0.1:8001`。A、B 各自校验本人自定的本地密钥（`LOCAL_API_KEY` / `B_LOCAL_API_KEY`）。A、B 可在开启开关后把本机 Harness 的工具指令翻译为 `tool_calls`。
 
 已实现端点：
 
@@ -116,12 +116,14 @@ export OPENAI_MODEL=<your_local_model_name>
 | `MODEL_ID` | 否 | A 侧对外展示名，默认 `qwen3.8-max` |
 | `LOCAL_API_KEY` | 是 | A 侧本人自定的本地密钥 |
 | `PORT` | 否 | A 侧端口，默认 `8000` |
+| `TOOL_BRIDGE_ENABLED` | 否 | A 侧工具指令翻译开关，默认关闭 |
 | `B_UPSTREAM_BASE` | 是 | B 侧平台入口地址 |
 | `B_APP_CODE` | 是 | B 侧应用编码 |
 | `B_TOKEN` | 是 | B 侧 Bearer token |
 | `B_MODEL_ID` | 否 | B 侧对外展示名，默认 `qwen3.8-max` |
 | `B_LOCAL_API_KEY` | 是 | B 侧本人自定的本地密钥 |
 | `B_PORT` | 否 | B 侧端口，默认 `8001` |
+| `B_TOOL_BRIDGE_ENABLED` | 否 | B 侧工具指令翻译开关，默认关闭 |
 
 `.env` 已被 `.gitignore` 排除。凭据只在本地 `.env` 使用，不回显到对话、不写入文档、不提交 git。详见 [docs/API.md](docs/API.md#环境变量)。
 
@@ -160,6 +162,17 @@ export OPENAI_MODEL=<your_local_model_name>
 | 4 | `POST /v1/chat/completions`（`stream:false`） | 完整 JSON | 返回 `chat.completion` 对象，含 `choices[0].message.content` 与 `usage` |
 | 5 | `POST /v1/chat/completions`（`messages:[]`） | 400 | `error.type` 为 `invalid_request_error` |
 | 6 | 复核 [docs/INSTANCE_B.md](docs/INSTANCE_B.md) | — | `message_end.metadata.usage` 帧结构未变、SSE event 名在 JSON 内 |
+
+## 工具桥接验证
+
+开关 `TOOL_BRIDGE_ENABLED` / `B_TOOL_BRIDGE_ENABLED` 开启后逐条执行：
+
+| # | 命令 | 期望返回 | 判过标准 |
+|---|---|---|---|
+| 1 | `curl http://127.0.0.1:8000/health`（A）/ `curl http://127.0.0.1:8001/health`（B） | `{"ok":true,"configured":true}` | 开关开启后 `configured` 仍为 `true` |
+| 2 | `POST /v1/chat/completions`（`stream:false`，带 `tools`） | `chat.completion` 对象 | 含 `choices[0].message.tool_calls` 与 `finish_reason:"tool_calls"` |
+| 3 | `POST /v1/chat/completions`（`stream:true`，带 `tools`） | SSE 流 | 收到 `delta.tool_calls` chunk、C、`finish_reason:"tool_calls"` 收尾 chunk、`data: [DONE]` |
+| 4 | 回传 `tool` 结果后多轮 `POST /v1/chat/completions` | SSE 流或完整 JSON | 多轮继续正常；A 侧 `usage.model_name` 仍为 `qwen3.8-max`、B 侧 `message_end` 帧形态不变 |
 
 ## Git 提交约定
 
